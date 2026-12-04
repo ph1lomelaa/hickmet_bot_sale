@@ -137,10 +137,9 @@ async def api_passport_upload(file: UploadFile = File(...)):
                     return None
 
             import asyncio
-            passport_data = await asyncio.wait_for(
-                run_in_threadpool(parse_passport),
-                timeout=45.0
-            )
+            # Без ограничения по времени: распознавание идёт до конца (раньше обрывалось на 45 с,
+            # и тяжёлые сканы приходилось вводить вручную).
+            passport_data = await run_in_threadpool(parse_passport)
 
             if passport_data:
                 print(f"✅ Паспорт распознан:")

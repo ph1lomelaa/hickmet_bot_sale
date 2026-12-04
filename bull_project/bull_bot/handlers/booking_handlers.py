@@ -353,7 +353,7 @@ async def process_passport(message: Message, state: FSMContext):
 
         if OCR_API_URL:
             max_attempts = 2
-            timeout = aiohttp.ClientTimeout(total=45)
+            timeout = aiohttp.ClientTimeout(total=300)  # API распознаёт без обрыва; ждём до 5 мин
             for attempt in range(1, max_attempts + 1):
                 try:
                     upload_url = f"{OCR_API_URL}/api/passports/upload"
@@ -420,7 +420,7 @@ async def process_passport(message: Message, state: FSMContext):
                 return await loop.run_in_executor(None, parser.parse, path_for_ocr)
 
             try:
-                passport_result = await asyncio.wait_for(parse_with_timeout(), timeout=30.0)
+                passport_result = await asyncio.wait_for(parse_with_timeout(), timeout=300.0)
             except asyncio.TimeoutError:
                 print(f"⏱️ OCR превысил таймаут 30 секунд")
                 with suppress(Exception):
