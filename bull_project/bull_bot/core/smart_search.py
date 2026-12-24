@@ -5,13 +5,33 @@ from typing import Dict, List, Tuple
 import re
 
 from bull_project.bull_bot.core.google_sheets.client import (
-    get_accessible_tables, get_sheet_names, get_packages_from_sheet
+    get_accessible_tables, get_sheet_names, load_packages_from_sheet
 )
 
 SHEETS_CACHE: Dict[str, Tuple[float, List[str]]] = {}
 SHEETS_TTL = 60  # короткий TTL: новые листы подхватываются без перезапуска
 DATE_CACHE: Dict[str, Tuple[float, List[dict]]] = {}
 DATE_TTL = 60  
+
+# Паузы между повторами чтения Google (лимит запросов считается за минуту)
+RETRY_DELAYS = (2, 5, 10, 20)
+
+
+async def _read_with_retry(what: str, read, empty_is_error: bool = False):
+    """Повторяет чтение при ошибке Google; если не вышло — бросает исключение."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            result = read()
+            if result or not empty_is_error:
+                return result
+            error = RuntimeError("пустой ответ")
+        except Exception as e:
+            error = e
+        if delay is None:
+            raise RuntimeError(f"{what}: {error}")
+        print(f"⏳ Google не ответил ({what}): {error}. Повтор через {delay} с")
+        await asyncio.sleep(delay)
+
 
 _DATE_RANGE_RX = re.compile(r"^\s*\d{1,2}[./]\d{1,2}\s*[-–—]\s*\d{1,2}[./]\d{1,2}\s*")
 _DATE_RX = re.compile(r"^\s*\d{1,2}[./]\d{1,2}\s*")
@@ -67,7 +87,9 @@ def _table_is_past(t_name: str, now: datetime) -> bool:
 async def _get_target_tables_current_next_year(force: bool = False) -> Dict[str, str]:
     now = datetime.now()
     years = [str(now.year), str(now.year + 1)]
-    all_tables = get_accessible_tables(use_cache=not force)
+    all_tables = await _read_with_retry(
+        "список таблиц", lambda: get_accessible_tables(use_cache=not force), empty_is_error=True
+    )
 
     target = {}
     for t_name, t_id in all_tables.items():
@@ -81,7 +103,9 @@ async def _get_sheet_names_cached(table_id: str, force: bool = False) -> List[st
     if (not force) and cached and (time.time() - ts < SHEETS_TTL):
         return cached
 
-    names = get_sheet_names(table_id)
+    names = await _read_with_retry(
+        "список листов", lambda: get_sheet_names(table_id), empty_is_error=True
+    )
     SHEETS_CACHE[table_id] = (time.time(), names or [])
     # маленькая пауза против 429
     await asyncio.sleep(0.3)
@@ -112,8 +136,12 @@ async def _collect_raw_packages(
     target_tables: Dict[str, str],
     date_part: str,
     force_sheets: bool,
-) -> List[dict]:
-    """Собирает пакеты со всех листов, начинающихся с нужной даты."""
+) -> Tuple[List[dict], bool]:
+    """
+    Собирает пакеты со всех листов, начинающихся с нужной даты.
+    Второе значение — False, если какой-то лист прочитать не удалось.
+    """
+    complete = True
     temp_collected: List[dict] = []
     date_variants = _date_variants(date_part)
     print(f"🔎 [DEBUG] Варианты даты для поиска: {date_variants} (force_sheets={force_sheets})")
@@ -140,7 +168,14 @@ async def _collect_raw_packages(
 
             for sheet_name in matched:
                 await asyncio.sleep(0.1)  # микро-пауза
-                packages_map = get_packages_from_sheet(t_id, sheet_name)
+                try:
+                    packages_map = await _read_with_retry(
+                        f"лист {sheet_name}", lambda: load_packages_from_sheet(t_id, sheet_name)
+                    )
+                except Exception as e:
+                    print(f"❌ Лист '{sheet_name}' пропущен: {e}")
+                    complete = False
+                    continue
 
                 if not packages_map:
                     continue
@@ -158,9 +193,10 @@ async def _collect_raw_packages(
         except Exception as e:
             # не валим весь поиск из-за одной таблицы
             print(f"Ошибка чтения таблицы {t_name}: {e}")
+            complete = False
             continue
 
-    return temp_collected
+    return temp_collected, complete
 
 
 async def get_packages_by_date(date_part: str, force: bool = False) -> dict:
@@ -178,14 +214,14 @@ async def get_packages_by_date(date_part: str, force: bool = False) -> dict:
         print(f"📚 [DEBUG] Найдено таблиц: {len(target_tables)} - {list(target_tables.keys())}")
 
         # Сначала собираем все пакеты БЕЗ суффиксов
-        temp_collected = await _collect_raw_packages(target_tables, date_part, force_sheets=force)
+        temp_collected, complete = await _collect_raw_packages(target_tables, date_part, force_sheets=force)
 
         # Ничего не нашли — возможно, лист создали только что, а имена листов
         # лежат в кэше (SHEETS_TTL). Повторяем поиск со свежим списком листов.
         if not temp_collected and not force:
             print("🔄 [DEBUG] Совпадений нет — обновляю список таблиц и листов и повторяю поиск")
             target_tables = await _get_target_tables_current_next_year(force=True) or target_tables
-            temp_collected = await _collect_raw_packages(target_tables, date_part, force_sheets=True)
+            temp_collected, complete = await _collect_raw_packages(target_tables, date_part, force_sheets=True)
 
         if not temp_collected:
             return {"found": False, "error": "Рейсы не найдены."}
@@ -239,7 +275,9 @@ async def get_packages_by_date(date_part: str, force: bool = False) -> dict:
         if not filtered:
             return {"found": False, "error": "Рейсы не найдены."}
 
-        DATE_CACHE[date_part] = (time.time(), filtered)
+        # Неполный список не кэшируем, чтобы следующий поиск прочитал всё заново
+        if complete:
+            DATE_CACHE[date_part] = (time.time(), filtered)
         return {"found": True, "data": filtered}
 
     except Exception as e:

@@ -90,6 +90,41 @@ class DateSearchTests(unittest.TestCase):
         self.assertFalse(_table_is_past("JANUARY 2027", now))
         self.assertFalse(_table_is_past("RAMADAN/SHAWWAL-2026", now))
 
+    def _search(self, load):
+        import asyncio
+        from unittest.mock import patch
+        from bull_project.bull_bot.core import smart_search as s
+        names = ["30.12-06.01 NQZ-JED/TURKISH", "30.12-06.01 SCAT/ALA-JED"]
+        s.DATE_CACHE.clear(); s.SHEETS_CACHE.clear()
+        with patch.object(s, "RETRY_DELAYS", (0, 0)), \
+                patch.object(s, "get_accessible_tables", lambda use_cache=True: {"DECEMBER 2099": "t"}), \
+                patch.object(s, "_table_is_past", lambda *a: False), \
+                patch.object(s, "datetime") as dt, \
+                patch.object(s, "get_sheet_names", lambda t: names), \
+                patch.object(s, "load_packages_from_sheet", load):
+            dt.now.return_value.year = 2099
+            result = asyncio.run(s.get_packages_by_date("30.12"))
+        return [i["n"] for i in result.get("data", [])], "30.12" in s.DATE_CACHE
+
+    def test_google_error_is_retried(self):
+        calls = []
+
+        def load(table, sheet):
+            calls.append(sheet)
+            if len(calls) == 1:
+                raise RuntimeError("429")
+            return {1: "MILLENIUM 7d" if "TURKISH" in sheet else "30.12-06.01 IZI/7d"}
+
+        self.assertEqual(self._search(load), (["MILLENIUM 7d", "30.12-06.01 IZI/7d"], True))
+
+    def test_incomplete_result_is_not_cached(self):
+        def load(table, sheet):
+            if "TURKISH" in sheet:
+                raise RuntimeError("429")
+            return {1: "30.12-06.01 IZI/7d"}
+
+        self.assertEqual(self._search(load), (["30.12-06.01 IZI/7d"], False))
+
 
 if __name__ == "__main__":
     unittest.main()

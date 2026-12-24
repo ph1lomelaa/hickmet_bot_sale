@@ -1,7 +1,8 @@
 import logging
 import re
 import time
-from gspread.exceptions import WorksheetNotFound
+from gspread.exceptions import APIError, WorksheetNotFound
+from gspread.utils import absolute_range_name
 from bull_project.bull_bot.config.settings import get_google_client
 
 logger = logging.getLogger(__name__)
@@ -80,23 +81,41 @@ def get_sheet_names(spreadsheet_id: str) -> list:
         logger.error(f"❌ Ошибка получения листов: {e}")
         return []
 
+def _read_package_rows(client, spreadsheet_id: str, sheet_name: str) -> list:
+    """Один запрос к Google вместо трёх (лимит — 60 чтений в минуту на весь бот)."""
+    try:
+        rng = absolute_range_name(sheet_name, "A1:J400")
+        return client.http_client.values_get(spreadsheet_id, rng).get("values", [])
+    except APIError as e:
+        # 400 — листа с точно таким именем нет (лишний пробел, регистр): ищем по списку листов
+        if e.response.status_code != 400:
+            raise
+    ss = client.open_by_key(spreadsheet_id)
+    return _get_worksheet_by_title(ss, sheet_name).get("A1:J400")
+
+
+def load_packages_from_sheet(spreadsheet_id: str, sheet_name: str) -> dict:
+    """Пакеты листа. Ошибку Google пробрасывает: «не прочитали» ≠ «пакетов нет»."""
+    client = get_google_client()
+    if not client:
+        raise RuntimeError("Нет подключения к Google Sheets")
+
+    packages = extract_packages_from_rows(_read_package_rows(client, spreadsheet_id, sheet_name))
+    logger.info(f"📦 Пакеты листа '{sheet_name}': {list(packages.values())}")
+    if not packages:
+        logger.warning(f"⚠️ На листе '{sheet_name}' не распознано ни одного пакета")
+    return packages
+
+
 def get_packages_from_sheet(spreadsheet_id: str, sheet_name: str) -> dict:
     """
     Скачивает содержимое (пакеты) ТОЛЬКО когда пользователь выбрал лист.
-    Оптимизация: скачиваем только колонки A и B (диапазон A1:B200).
+    При ошибке возвращает {}.
     """
-    client = get_google_client()
-    if not client: return {}
+    if not get_google_client(): return {}
 
     try:
-        ss = client.open_by_key(spreadsheet_id)
-        ws = _get_worksheet_by_title(ss, sheet_name)
-        data = ws.get('A1:J400')
-        packages = extract_packages_from_rows(data)
-        logger.info(f"📦 Пакеты листа '{sheet_name}': {list(packages.values())}")
-        if not packages:
-            logger.warning(f"⚠️ На листе '{sheet_name}' не распознано ни одного пакета")
-        return packages
+        return load_packages_from_sheet(spreadsheet_id, sheet_name)
 
     except Exception as e:
         logger.error(f"❌ Ошибка поиска пакетов ({sheet_name}): {e}")
