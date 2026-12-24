@@ -50,6 +50,22 @@ class PackageDetectionTests(unittest.TestCase):
                 ["1", "Double", "HB", "IVANOV", "IVAN", "M"]]
         self.assertEqual(extract_packages_from_rows(rows), {1: "29.11-06.12 HIKMA/7d"})
 
+    def test_titles_not_starting_with_dates(self):
+        for title in ("MILLENIUM 7d", "MILLENIUM 20.12-27.12 7d", "SWISS"):
+            rows = block([title])
+            self.assertEqual(extract_packages_from_rows(rows), {1: title})
+            self.assertEqual(get_package_block(rows, title)[0], 3)
+
+    def test_undated_block_next_to_dated_one(self):
+        rows = block(["30.12-06.01 NIYET/7d"]) + block(["MILLENIUM 7d"])
+        self.assertEqual(extract_packages_from_rows(rows),
+                         {1: "30.12-06.01 NIYET/7d", 20: "MILLENIUM 7d"})
+        self.assertEqual(get_package_block(rows, "MILLENIUM 7d")[0], 22)
+
+    def test_cancelled_and_unrelated_rows_are_not_undated_titles(self):
+        for title in ("CANCLE 31.12-07.01 HIKMA/7d", "VISA", "PASSPORT", "BUS", ""):
+            self.assertEqual(extract_packages_from_rows(block([title])), {})
+
     def test_empty_sheet(self):
         self.assertEqual(extract_packages_from_rows([]), {})
 

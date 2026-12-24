@@ -339,6 +339,7 @@ async def api_bookings_submit(payload: BookingSubmitIn, request: Request):
                     booking_id=db_ids[i] if i < len(db_ids) else 0,
                     guest_name=f"{record.get('guest_first_name', '')} {record.get('guest_last_name', '')}",
                     package_name=record.get("package_name", "-"),
+                    sheet_name=record.get("sheet_name") or "",
                     group_size=len(db_records),
                     group_members=record.get("group_members", []),
                     room_type=record.get("room_type", "-"),

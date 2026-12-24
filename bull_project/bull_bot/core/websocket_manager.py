@@ -10,20 +10,22 @@ phone_subscribers: List[WebSocket] = []
 admin_request_subscribers: List[WebSocket] = []
 
 
-def extract_departure_date(package_name: str) -> str:
+def extract_departure_date(package_name: str, sheet_name: str = "") -> str:
     """
     Извлекает первую дату из названия пакета.
     Примеры:
         "31.01-07.02 NIYET econom" -> "31.01"
         "15.03-22.03 Умра" -> "15.03"
+    Если название без даты в начале («MILLENIUM 7d») — берём дату из имени листа.
     """
     if not package_name or package_name == "-":
         return "-"
 
     # Ищем паттерн DD.MM в начале строки
-    match = re.match(r'(\d{1,2}\.\d{1,2})', package_name.strip())
-    if match:
-        return match.group(1)
+    for text in (package_name, sheet_name):
+        match = re.match(r'(\d{1,2}\.\d{1,2})', (text or "").strip())
+        if match:
+            return match.group(1)
 
     return "-"
 
@@ -42,13 +44,14 @@ async def notify_phone_subscribers(
     price: str = "0",
     visa_status: str = "-",
     avia: str = "-",
-    gender: str = "M"
+    gender: str = "M",
+    sheet_name: str = "",
 ):
     if not phone or phone == "-":
         return
 
     # Извлекаем дату вылета из названия пакета
-    departure_date = extract_departure_date(package_name)
+    departure_date = extract_departure_date(package_name, sheet_name)
 
     message = {
         "event": "new_phone",

@@ -94,6 +94,8 @@ def get_packages_from_sheet(spreadsheet_id: str, sheet_name: str) -> dict:
         data = ws.get('A1:J400')
         packages = extract_packages_from_rows(data)
         logger.info(f"📦 Пакеты листа '{sheet_name}': {list(packages.values())}")
+        if not packages:
+            logger.warning(f"⚠️ На листе '{sheet_name}' не распознано ни одного пакета")
         return packages
 
     except Exception as e:
@@ -128,6 +130,15 @@ _PKG_FALLBACK_KEYWORDS = (
     "стандарт", "эконом", "акцион", "comfort",
     "ramadan", "рамадан", "ramazan",
     "itikaf", "7d", "10d", "millenium", "millennium",
+)
+_PKG_DATE_RANGE_RE = re.compile(r'\d{1,2}[./]\d{1,2}\s*[-–—]\s*\d{1,2}[./]\d{1,2}')
+_PKG_CANCELLED_RE = re.compile(r'\b(cancel|cancle|отмен)', re.I)
+# Слова, по которым узнаём название без дат
+_PKG_TITLE_WORDS_RE = re.compile(
+    r'\b(niyet|ниет|hikma|хикма|izi|4\s*u|amal|амал|aroya|premium|премиум|econom|эконом|'
+    r'standar[dt]|стандарт|акцион|comfort|комфорт|ramad|ramaz|рамад|рамаз|itikaf|'
+    r'mill?enn?ium|swiss|add?ress|court\s*yard|saja)|\b\d{1,2}\s*d(ays)?\b',
+    re.I,
 )
 _PKG_TITLE_LOOKUP = 6  # сколько строк выше шапки ищем название
 
@@ -169,11 +180,30 @@ def _package_title_from_row(row) -> str:
     return re.sub(r"\s+", " ", title).strip()
 
 
+def _undated_title_from_row(row) -> str:
+    """
+    Название, которое НЕ начинается с дат: «MILLENIUM 7d», «MILLENIUM 20.12-27.12 7d».
+    Берём, только если в нём есть диапазон дат или известное слово пакета, —
+    иначе за пакет сошли бы подписи под соседним блоком (VISA, BUS, …).
+    Отменённые («CANCLE 31.12-07.01 HIKMA/7d») не показываем.
+    """
+    title = re.sub(r"\s+", " ", _first_cell(row)).strip()
+    if not re.match(r"[^\W\d_]", title) or _PKG_LABEL_RE.match(title):
+        return ""
+    if _PKG_CANCELLED_RE.search(title):
+        return ""
+    if _PKG_DATE_RANGE_RE.search(title) or _PKG_TITLE_WORDS_RE.search(title):
+        return title
+    return ""
+
+
 def extract_packages_from_rows(rows) -> dict:
     """
     Возвращает {номер_строки (1-based): название пакета}.
     1) По структуре: шапка таблицы → ближайшая строка выше, начинающаяся с дат.
-    2) Фолбэк (если шапок нет): ячейка A с датой и ключевым словом пакета.
+    2) Если такой нет — ближайшая строка выше с названием без дат в начале.
+       Название отдаём как в таблице: по нему ищутся и блок в листе, и брони в БД.
+    3) Фолбэк (если шапок нет): ячейка A с датой и ключевым словом пакета.
     """
     rows = rows or []
     packages = {}
@@ -182,11 +212,14 @@ def extract_packages_from_rows(rows) -> dict:
     prev_header = -1
     for h in header_idxs:
         lower = max(prev_header + 1, h - _PKG_TITLE_LOOKUP)
-        for r in range(h - 1, lower - 1, -1):
-            title = _package_title_from_row(rows[r])
-            if title:
-                packages[r + 1] = title
+        above = range(h - 1, lower - 1, -1)
+        for get_title in (_package_title_from_row, _undated_title_from_row):
+            found = next(((r, t) for r in above if (t := get_title(rows[r]))), None)
+            if found:
+                packages[found[0] + 1] = found[1]
                 break
+        else:
+            logger.warning(f"⚠️ Шапка в строке {h + 1}: название пакета выше не распознано")
         prev_header = h
 
     if not packages:
